@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reaction Time Task</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: sans-serif; }
+        #setup-screen, #results-screen {
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            height: 100vh; background: #f0f2f5;
+        }
+        #results-screen { display: none; overflow-y: auto; padding: 20px; }
+        .card { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); text-align: center; width: 90%; max-width: 600px; }
+        input { padding: 10px; margin: 10px; border: 1px solid #ccc; border-radius: 4px; width: 200px; }
+        button { padding: 10px 20px; cursor: pointer; background: #007bff; color: white; border: none; border-radius: 4px; }
+        button:hover { background: #0056b3; }
+        canvas#gameCanvas { display: none; background: #ffffff; cursor: crosshair; }
+        #status { position: fixed; top: 10px; left: 10px; color: #666; pointer-events: none; }
+        .chart-container { position: relative; height: 300px; width: 100%; margin-top: 20px; }
+    </style>
+</head>
+<body>
+
+    <div id="setup-screen">
+        <div class="card">
+            <h2>Reaction Experiment</h2>
+            <p>Enter ID or leave blank for random</p>
+            <input type="text" id="participant-id" placeholder="Participant ID">
+            <br>
+            <button id="start-btn">Start Task</button>
+        </div>
+    </div>
+
+    <div id="results-screen">
+        <div class="card">
+            <h2>Your Results</h2>
+            <p id="user-stats"></p>
+            <div class="chart-container">
+                <canvas id="resultsChart"></canvas>
+            </div>
+            <br>
+            <button onclick="location.reload()">Try Again</button>
+        </div>
+    </div>
+
+    <div id="status"></div>
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const setupScreen = document.getElementById('setup-screen');
+        const resultsScreen = document.getElementById('results-screen');
+        const participantInput = document.getElementById('participant-id');
+        const startBtn = document.getElementById('start-btn');
+        const statusDiv = document.getElementById('status');
+
+        const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbw7ZnzToWn1kFSsArIM5YIFtR04mbH8Q7D3bIUBtm1IM4M-mcsiYfCodI4AoS1BpU8/exec";
+        
+        let participantId = "";
+        let trials = [];
+        let currentTrial = 0;
+        const totalTrials = 10;
+        const circleRadius = 50;
+        let targetX, targetY, startTime;
+
+        startBtn.addEventListener('click', startExperiment);
+
+        function startExperiment() {
+            participantId = participantInput.value.trim() || Math.random().toString(36).substring(2, 8).toUpperCase();
+            setupScreen.style.display = 'none';
+            canvas.style.display = 'block';
+            resizeCanvas();
+            window.addEventListener('resize', resizeCanvas);
+            if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+            nextTrial();
+        }
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+
+        function nextTrial() {
+            if (currentTrial >= totalTrials) {
+                finishExperiment();
+                return;
+            }
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            statusDiv.innerText = `Trial: ${currentTrial + 1} / ${totalTrials}`;
+            setTimeout(() => {
+                targetX = Math.random() * (canvas.width - circleRadius * 2) + circleRadius;
+                targetY = Math.random() * (canvas.height - circleRadius * 2) + circleRadius;
+                drawCircle(targetX, targetY);
+                startTime = performance.now();
+            }, 500);
+        }
+
+        function drawCircle(x, y) {
+            ctx.beginPath();
+            ctx.arc(x, y, circleRadius, 0, Math.PI * 2);
+            ctx.fillStyle = "#ff4757";
+            ctx.fill();
+            ctx.closePath();
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            if (!startTime) return;
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+            const distance = Math.sqrt((mouseX - targetX) ** 2 + (mouseY - targetY) ** 2);
+            if (distance < circleRadius) {
+                trials.push(Math.round(performance.now() - startTime));
+                startTime = null;
+                currentTrial++;
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                nextTrial();
+            }
+        });
+
+        async function finishExperiment() {
+            if (document.fullscreenElement) document.exitFullscreen();
+            canvas.style.display = 'none';
+            statusDiv.innerText = "Processing results...";
+            
+            // 1. Calculate user average
+            const userAvg = trials.reduce((a, b) => a + b, 0) / trials.length;
+
+            // 2. Submit data (POST)
+            for (let time of trials) {
+                await fetch(WEB_APP_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    body: JSON.stringify({ Participant_ID: participantId, Trial_Number: trials.indexOf(time)+1, Reaction_Time: time })
+                });
+            }
+
+            // 3. Fetch historical data (GET)
+            try {
+                const response = await fetch(WEB_APP_URL);
+                const historicalData = await response.json();
+                showResults(userAvg, historicalData);
+            } catch (e) {
+                console.error("Failed to fetch historical data", e);
+                showResults(userAvg, []); // Fallback to just user data
+            }
+        }
+
+        function showResults(userAvg, historicalData) {
+            statusDiv.innerText = "";
+            resultsScreen.style.display = 'flex';
+            document.getElementById('user-stats').innerText = `Your Average: ${userAvg.toFixed(2)} ms`;
+
+            const ctxChart = document.getElementById('resultsChart').getContext('2d');
+            
+            // Prepare Histogram Bins (e.g., 100ms intervals)
+            const binSize = 100;
+            const bins = {};
+            historicalData.forEach(val => {
+                const bin = Math.floor(val / binSize) * binSize;
+                bins[bin] = (bins[bin] || 0) + 1;
+            });
+
+            const labels = Object.keys(bins).sort((a, b) => a - b);
+            const dataValues = labels.map(l => bins[l]);
+
+            new Chart(ctxChart, {
+                type: 'bar',
+                data: {
+                    labels: labels.map(l => `${l}ms`),
+                    datasets: [{
+                        label: 'Frequency of All Users',
+                        data: dataValues,
+                        backgroundColor: 'rgba(0, 123, 255, 0.5)',
+                        borderColor: '#007bff',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        annotation: {
+                            annotations: {
+                                line1: {
+                                    type: 'line',
+                                    xMin: labels.findIndex(l => userAvg < parseInt(l) + binSize),
+                                    xMax: labels.findIndex(l => userAvg < parseInt(l) + binSize),
+                                    borderColor: 'red',
+                                    borderWidth: 3,
+                                    label: {
+                                        display: true,
+                                        content: 'YOU',
+                                        backgroundColor: 'red'
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    </script>
+</body>
+</html>
